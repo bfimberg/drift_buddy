@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "description": "Find parking lots and large paved areas in satellite images",
-  "scripts": { "start": "python3 serve.py", "test": "node test/unit.test.js && node test/e2e.test.js" },
+  "scripts": { "start": "python3 serve.py", "test": "node test/unit.test.js && node test/e2e.test.js && node test/hosted.test.js" },
   "devDependencies": { "playwright-core": "1.49.1" }
 }

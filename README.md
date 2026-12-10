@@ -3,9 +3,22 @@
 Finds parking lots and other large paved areas in satellite/aerial images, so you can
 look for safe, empty spots to practise winter car control.
 
-## Run it
+## Open it in the browser (no install)
 
-You need Python 3 (any recent version, nothing to install).
+The finder is a static web page that runs entirely in your browser: it fetches satellite tiles,
+OpenStreetMap data (Overpass) and place search (Nominatim) directly, so it can be hosted on
+GitHub Pages. After this repo's *Deploy to GitHub Pages* workflow has run, open:
+
+**https://bfimberg.github.io/drift_buddy/**
+
+One-time setup: repo **Settings > Pages > Build and deployment > Source: GitHub Actions**.
+(GitHub Pages for a private repository needs a paid GitHub plan; otherwise make the repo public.)
+Every push to `main` then redeploys the site.
+
+## Run it locally (optional)
+
+Optional: the local server caches tiles and OSM answers on disk, which is handy for repeated
+searches of big areas. You need Python 3 (any recent version, nothing to install).
 
 ```
 cd Drift_buddy
@@ -13,13 +26,13 @@ py serve.py              # macOS/Linux: python3 serve.py
 ```
 
 Your browser opens http://localhost:8765. Keep the terminal window open while you use it.
-(You can also double-click `index.html`, but some imagery may then be blocked by the
-browser; the small server avoids that and caches tiles in `cache/`.)
+Tiles are cached in `cache/`.
 
 ## Use it
 
-1. **Search area**: zoom the map to a town, press *Draw rectangle* and drag a box
-   (or press *Use visible map*). Pick the image detail: *Normal* (1.2 m pixels) is a good
+1. **Search area**: type a town or address and press *Go*, or press *Near me*; this sets a
+   square search area around it (5 km, 2.5 km or 1.2 km wide depending on detail). Or press
+   *Draw rectangle* and drag a box (works with a finger on phones), or *Use visible map*. Pick the image detail: *Normal* (1.2 m pixels) is a good
    default; *Fast* for big areas, *Fine* for small ones.
 2. **How big**: *Min area* in m² and *Min clear width* in metres. Clear width is the
    diameter of the biggest open circle that fits inside the space, so long narrow strips
@@ -35,6 +48,7 @@ browser; the small server avoids that and caches tiles in `cache/`.)
    - dashed white circle = the largest clear circle found inside the area
    Click a result to zoom to it; *Show detected pixels* shows what the image analysis saw;
    *Export GeoJSON* saves outlines and best spots (opens in Google Earth, QGIS, geojson.io).
+   *Copy link* copies a link that opens the same search area and sizes, to share or bookmark.
 
 ## How it works
 
@@ -59,6 +73,7 @@ With Node.js:
 npm install            # only for the browser test (playwright-core)
 node test/unit.test.js
 node test/e2e.test.js  # needs Google Chrome at /usr/bin/google-chrome
+node test/hosted.test.js  # hosted (GitHub Pages) mode: no proxy, direct fetches, place search, touch drawing
 ```
 
 ### Tested on real imagery (Dec 2026)

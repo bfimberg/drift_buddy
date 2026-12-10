@@ -1,6 +1,7 @@
 // End-to-end: real page in headless Chrome, served by serve.py; tiles + Overpass are
 // intercepted and answered with the synthetic scene (the cloud sandbox has no internet).
-const { chromium } = require('playwright-core');
+let pw; try { pw = require('playwright-core'); } catch (e) { pw = require('playwright'); }
+const { chromium } = pw;
 const { spawn } = require('child_process');
 const path = require('path');
 const S = require('./scene.js');
