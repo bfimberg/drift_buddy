@@ -80,7 +80,9 @@ t('white balance neutralises a colour cast', () => {
   const W = 8, H = 8, rgba = new Uint8ClampedArray(W * H * 4), ref = new Uint8Array(16).fill(1);
   for (let k = 0; k < W * H; k++) { rgba[k * 4] = 132; rgba[k * 4 + 1] = 133; rgba[k * 4 + 2] = 116; rgba[k * 4 + 3] = 255; }
   // fewer than 500 reference pixels -> grey-world fallback; still too few -> identity
-  assert.deepEqual(F.estimateWhiteBalance(rgba, W, H, 2, ref), [1, 1, 1]);
+  assert.deepEqual(Array.from(F.estimateWhiteBalance(rgba, W, H, 2, ref)), [1, 1, 1]);
+  // with a neighbouring part's balance available, that is used instead
+  assert.deepEqual(Array.from(F.estimateWhiteBalance(rgba, W, H, 2, ref, [1.1, 1, 0.9])), [1.1, 1, 0.9]);
   const W2 = 64, H2 = 64, big = new Uint8ClampedArray(W2 * H2 * 4);
   for (let k = 0; k < W2 * H2; k++) { big[k * 4] = 132; big[k * 4 + 1] = 133; big[k * 4 + 2] = 116; big[k * 4 + 3] = 255; }
   const g = F.estimateWhiteBalance(big, W2, H2, 2, new Uint8Array(32 * 32).fill(1));
@@ -135,6 +137,54 @@ t('geojson export', () => {
   assert.equal(gj.features.length, 6);
   const ring = gj.features[0].geometry.coordinates[0];
   assert.deepEqual(ring[0], ring[ring.length - 1]);
+});
+
+t('big area is split into parts that cover it exactly once', () => {
+  const b = { s: 59.38, w: 24.6, n: 59.48, e: 24.9 }, z = 17, parts = F.planChunks(b, z, 16, 1);
+  assert(parts.length > 20 && parts.every(p => p.tiles <= 256));
+  // every point of the area lies in exactly one core, and every core lies inside its fetched area
+  for (let k = 0; k < 400; k++) {
+    const pt = [b.s + (b.n - b.s) * ((k * 37 % 400) + 0.5) / 400, b.w + (b.e - b.w) * ((k * 91 % 400) + 0.5) / 400];
+    assert.equal(parts.filter(p => pt[0] >= p.core.s && pt[0] < p.core.n && pt[1] >= p.core.w && pt[1] < p.core.e).length, 1);
+  }
+  for (const p of parts) assert(p.bbox.s < p.core.s && p.bbox.n > p.core.n && p.bbox.w < p.core.w && p.bbox.e > p.core.e);
+  // parts go from the middle outwards
+  assert(parts[0].d <= parts[parts.length - 1].d);
+  // a small area stays one part, exactly as drawn
+  const one = F.planChunks(S.BBOX, 17, 16, 1);
+  assert.equal(one.length, 1); assert.deepEqual(one[0].bbox, S.BBOX);
+});
+
+t('bit packing round trip', () => {
+  const m = new Uint8Array(1001); for (let q = 0; q < m.length; q++) m[q] = (q * 7919) % 3 === 0 ? 1 : 0;
+  assert.deepEqual(Array.from(F.unpackBits(F.packBits(m))), Array.from(m));
+});
+
+t('re-filtering from the kept classification gives the same results', () => {
+  const first = runScene(17, 1000, 25);
+  const pre = { paved: F.unpackBits(F.packBits(first.masks.paved)), nodata: first.masks.nodata, wb: first.wb };
+  const g = F.planGrid(S.BBOX, 17, 2), osm = F.parseOsm(S.osmJson());
+  for (const [a, w] of [[1000, 25], [1000, 60]]) {
+    const direct = runScene(17, a, w).results, again = F.analyze({ grid: g, osm, pre, minArea: a, minWidth: w, params: {} }).results;
+    assert.deepEqual(again.map(r => [r.source, r.area, r.clearWidth]), direct.map(r => [r.source, r.area, r.clearWidth]));
+  }
+});
+
+t('scene searched in 16 small parts finds the same 3 areas once each', () => {
+  const parts = F.planChunks(S.BBOX, 17, 3, 1); // 1-tile cores: forces the scene across part edges
+  assert(parts.length >= 4, 'parts ' + parts.length);
+  const osmAll = S.osmJson();
+  let wbFallback = null, best = 0; // as the app does: parts with too little known pavement borrow a balance
+  const done = parts.map(p => {
+    const g = F.planGrid(p.bbox, 17, 2);
+    const out = F.analyze({ rgba: S.renderGrid(g), grid: g, osm: F.parseOsm(osmAll), minArea: 1000, minWidth: 25, params: { wbFallback } });
+    if (out.wb.refs > best) { best = out.wb.refs; wbFallback = Array.from(out.wb); }
+    return { core: p.core, results: out.results };
+  });
+  const merged = F.mergeResults(done), whole = runScene(17, 1000, 25).results;
+  assert.deepEqual(merged.map(r => r.source), whole.map(r => r.source));
+  for (const [k, r] of merged.entries()) assert(Math.abs(r.area - whole[k].area) / whole[k].area < 0.05, `area ${r.area} vs ${whole[k].area}`);
+  assert.deepEqual(merged.map(r => r.rank), [1, 2, 3]);
 });
 
 console.log(`\n${pass} passed${process.exitCode ? ', some FAILED' : ''}`);

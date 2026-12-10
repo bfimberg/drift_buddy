@@ -2,7 +2,10 @@
 {
   const F = window.DriftFinder;
   const $ = id => document.getElementById(id);
-  const MAX_TILES = 900;
+  const MAX_TILES = 12000;     // per search, all parts together (please be kind to the free tile servers)
+  const MAX_PARTS = 250;       // without imagery: OpenStreetMap only
+  let CHUNK_TILES = 16;        // part size in tiles (incl. margin); tests make it smaller
+  const MAX_LIST = 200;
   const COLORS = { 'imagery+osm': '#ffd21f', imagery: '#4cc9f0', osm: '#ff7eb6' };
   const SRC_URL = {
     esri: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
@@ -57,12 +60,17 @@
   }
   function updateAreaInfo() {
     if (!bbox) return;
-    const k = bboxKm2(bbox), g = F.planGrid(bbox, +$('detail').value, 2);
-    const too = g.tiles.length > MAX_TILES;
-    $('area').innerHTML = `${k.w.toFixed(2)} × ${k.h.toFixed(2)} km (${k.a.toFixed(2)} km²), ${g.tiles.length} image tiles` +
-      (too ? `<br><span class="warn">Too large for this detail level (max ${MAX_TILES} tiles). Pick a smaller area or "Fast".</span>` : '');
+    const k = bboxKm2(bbox), chunks = F.planChunks(bbox, +$('detail').value, CHUNK_TILES, 1);
+    const tiles = chunks.reduce((a, c) => a + c.tiles, 0), useImg = $('useImg').checked;
+    const too = useImg ? tiles > MAX_TILES : chunks.length > MAX_PARTS;
+    // rough time: tiles download ~15/s, plus a few seconds of OpenStreetMap per part
+    const mins = ((useImg ? tiles / 15 : 0) + chunks.length * 6) / 60;
+    $('area').innerHTML = `${k.w.toFixed(2)} × ${k.h.toFixed(2)} km (${k.a.toFixed(k.a < 10 ? 2 : 0)} km²)` +
+      (useImg ? `, ${tiles.toLocaleString('en')} image tiles` : '') +
+      (chunks.length > 1 ? `, searched in ${chunks.length} parts, about ${mins < 1.5 ? '1 min' : Math.round(mins) + ' min'}` : '') +
+      (too ? `<br><span class="warn">Too large for this detail level (max ${useImg ? MAX_TILES.toLocaleString('en') + ' tiles' : MAX_PARTS + ' parts'}). Pick a smaller area or "Fast".</span>` : '');
     $('area').classList.toggle('warn', false);
-    $('goBtn').disabled = too || busy;
+    $('goBtn').disabled = too && !busy;
   }
   $('drawBtn').onclick = () => {
     drawing = !drawing;
@@ -130,11 +138,12 @@
     setBbox({ s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() });
   };
   $('detail').onchange = () => { updateAreaInfo(); save(); };
+  $('useImg').addEventListener('change', updateAreaInfo);
   for (const id of ['minArea', 'minWidth', 'imgSrc', 'useImg', 'useOsm', 'snow']) $(id).addEventListener('change', save);
   $('presets').onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     $('minArea').value = b.dataset.a; $('minWidth').value = b.dataset.w; save();
-    if (lastRun) rerunFilter();
+    refilter();
   };
   // a link like #b=s,w,n,e&a=3000&w=40&d=17&src=esri opens with that search ready
   const hp = new URLSearchParams(location.hash.slice(1));
@@ -249,65 +258,113 @@
   }
 
   // ---------- run ----------
+  // Big areas are searched in parts (CHUNK_TILES x CHUNK_TILES tiles incl. a 1-tile margin = 4096 px,
+  // small enough for phone browsers' canvas limits). Each part's pixel classification is kept,
+  // bit-packed, so changing the sizes re-filters everything without downloading again.
   const tick = () => new Promise(r => setTimeout(r, 20));
+  let stopRequested = false, filterToken = 0, filtering = Promise.resolve();
+  const setGo = () => {
+    $('goBtn').textContent = busy ? 'Stop' : 'Find paved areas';
+    $('goBtn').classList.toggle('stop', busy);
+  };
+  const sizes = () => ({ minArea: Math.max(50, +$('minArea').value || 0), minWidth: Math.max(3, +$('minWidth').value || 0) });
 
   $('goBtn').onclick = async () => {
-    if (!bbox || busy) return;
-    busy = true; $('goBtn').disabled = true;
-    const warnings = [];
+    if (busy) { stopRequested = true; status('Stopping after this part…'); return; }
+    if (!bbox) return;
+    busy = true; stopRequested = false; setGo();
+    const t0 = performance.now();
+    const run = { parts: [], warnings: [], failedTiles: 0, blankTiles: 0, totalTiles: 0, osmFailed: 0, stopped: false,
+      useImg: $('useImg').checked, useOsm: $('useOsm').checked, snow: $('snow').checked, src: $('imgSrc').value };
+    lastRun = run; results = []; render();
     try {
       useProxy = await detectProxy();
-      const g = F.planGrid(bbox, +$('detail').value, 2);
-      const useImg = $('useImg').checked, useOsm = $('useOsm').checked;
-      let osm = null, rgba = null;
-      if (useOsm) {
-        status('Loading OpenStreetMap parking lots, roads and buildings…', 0.02);
-        try { osm = await fetchOsm(bbox); }
-        catch (e) { warnings.push('OpenStreetMap data could not be loaded, so roads and buildings are not masked out (' + e.message + ').'); }
+      const z = +$('detail').value, chunks = F.planChunks(bbox, z, CHUNK_TILES, 1), N = chunks.length;
+      run.total = N;
+      const getOsm = c => run.useOsm ? fetchOsm(c.bbox).catch(e => e) : Promise.resolve(null);
+      let osmNext = getOsm(chunks[0]);
+      for (let i = 0; i < N; i++) {
+        if (stopRequested) { run.stopped = true; break; }
+        const c = chunks[i], part = (f, what) => status(`${N > 1 ? `Part ${i + 1} of ${N}: ` : ''}${what}`, (i + f) / N);
+        part(0.02, 'loading OpenStreetMap parking lots, roads and buildings…');
+        let osm = await osmNext;
+        osmNext = i + 1 < N ? getOsm(chunks[i + 1]) : null; // next part's OSM loads while this part's imagery downloads
+        if (osm instanceof Error) { run.osmFailed++; run.osmError = osm.message; osm = null; }
+        const g = F.planGrid(c.bbox, z, 2);
+        let rgba = null;
+        if (run.useImg) {
+          const m = await buildMosaic(g, run.src, f => part(0.05 + f * 0.85, `downloading imagery ${Math.round(f * 100)}% (${g.tiles.length} tiles)…`));
+          rgba = m.rgba; run.failedTiles += m.failed; run.blankTiles += m.blank; run.totalTiles += g.tiles.length;
+        }
+        part(0.92, 'analysing…'); await tick();
+        const out = F.analyze({ rgba, grid: g, osm, ...sizes(), params: { includeSnow: run.snow, useImagery: !!rgba, useOsm: run.useOsm, wbFallback: run.wb } });
+        // remember the colour balance of the part with the most known pavement, for parts that have little (fields, forest)
+        if (rgba && out.wb.refs > (run.wbRefs || 0)) { run.wb = Array.from(out.wb); run.wbRefs = out.wb.refs; }
+        rgba = null;
+        const p = { key: c.key, core: c.core, g, results: out.results, final: F.packBits(out.masks.final), block: F.packBits(out.masks.block) };
+        if (run.useImg) p.pre = { paved: F.packBits(out.masks.paved), nodata: F.packBits(out.masks.nodata), wb: Array.from(out.wb) };
+        // OSM answers stay in the browser/server cache; keep them in memory only where there is no cache
+        if (osm && !useProxy && !window.caches) p.osm = osm;
+        run.parts.push(p);
+        results = F.mergeResults(run.parts);
+        render();
+        if (i === 0) $('resSec').scrollIntoView({ block: 'start', behavior: 'smooth' });
+        await tick();
       }
-      if (useImg) {
-        const m = await buildMosaic(g, $('imgSrc').value, f => status(`Downloading imagery ${Math.round(f * 100)}% (${g.tiles.length} tiles)…`, 0.05 + f * 0.75));
-        rgba = m.rgba;
-        if (m.failed) warnings.push(`${m.failed} image tiles failed to download.`);
-        if (m.blank > g.tiles.length * 0.3) warnings.push(`${m.blank} tiles had no imagery at this detail level. Try another source or detail.`);
-      }
-      status('Analysing image…', 0.85); await tick();
-      lastRun = { g, rgba, osm, warnings };
-      rerunFilter();
-      $('resSec').scrollIntoView({ block: 'start', behavior: 'smooth' });
+      finishStatus(run, (performance.now() - t0) / 1000);
     } catch (e) {
       status('Error: ' + e.message); console.error(e);
     } finally {
-      busy = false; updateAreaInfo();
+      busy = false; setGo(); updateAreaInfo();
     }
   };
 
-  function rerunFilter() {
-    const { g, rgba, osm, warnings } = lastRun;
-    const t0 = performance.now();
-    const out = F.analyze({
-      rgba, grid: g, osm,
-      minArea: Math.max(50, +$('minArea').value || 0), minWidth: Math.max(3, +$('minWidth').value || 0),
-      params: { includeSnow: $('snow').checked, useImagery: !!rgba, useOsm: $('useOsm').checked },
-    });
-    lastRun.out = out;
-    results = out.results;
-    render(out);
-    status(`Done in ${((performance.now() - t0) / 1000).toFixed(1)} s analysis, ${g.res.toFixed(1)} m per pixel. ${warnings.join(' ')}`);
+  function finishStatus(run, secs) {
+    const w = [];
+    if (run.stopped) w.push(`Stopped after ${run.parts.length} of ${run.total} parts.`);
+    if (run.osmFailed) w.push(`OpenStreetMap data could not be loaded for ${run.osmFailed} part(s), so roads and buildings are not masked out there (${run.osmError}).`);
+    if (run.failedTiles) w.push(`${run.failedTiles} image tiles failed to download.`);
+    if (run.blankTiles > run.totalTiles * 0.3) w.push(`${run.blankTiles} tiles had no imagery at this detail level. Try another source or detail.`);
+    const g = run.parts[0] && run.parts[0].g;
+    status(`Done${secs != null ? ` in ${secs < 90 ? Math.round(secs) + ' s' : Math.round(secs / 60) + ' min'}` : ''}` +
+      (g ? `, ${g.res.toFixed(1)} m per pixel` : '') + (run.total > 1 ? `, ${run.parts.length} parts` : '') + '. ' + w.join(' '));
   }
-  ['minArea', 'minWidth', 'snow'].forEach(id => $(id).addEventListener('change', () => { if (lastRun && !busy) rerunFilter(); }));
+
+  async function rerunFilter() {
+    const run = lastRun; if (!run || !run.parts.length) return;
+    const token = ++filterToken, N = run.parts.length;
+    for (let i = 0; i < N; i++) {
+      const p = run.parts[i];
+      if (N > 1) { status(`Re-filtering part ${i + 1} of ${N}…`, i / N); await tick(); }
+      if (token !== filterToken || lastRun !== run) return; // a newer filter or search took over
+      let osm = p.osm || null;
+      if (!osm && run.useOsm) osm = await fetchOsm(p.g.bbox).catch(() => null);
+      const pre = p.pre && { paved: F.unpackBits(p.pre.paved), nodata: F.unpackBits(p.pre.nodata), wb: p.pre.wb };
+      const out = F.analyze({ grid: p.g, osm, pre, ...sizes(), params: { includeSnow: run.snow, useImagery: !!pre, useOsm: run.useOsm } });
+      p.results = out.results; p.final = F.packBits(out.masks.final);
+    }
+    if (token !== filterToken) return;
+    results = F.mergeResults(run.parts);
+    render();
+    if (!busy) finishStatus(run);
+  }
+  const refilter = () => { if (lastRun && !busy) filtering = rerunFilter(); };
+  ['minArea', 'minWidth'].forEach(id => $(id).addEventListener('change', refilter));
+  $('snow').addEventListener('change', () => { if (lastRun && !busy) status('Press "Find paved areas" again to apply the snow setting.'); });
 
   // ---------- render ----------
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const LABEL = { 'imagery+osm': 'Image + OSM parking', imagery: 'Image only', osm: 'OSM only' };
   let layers = [];
-  function render(out) {
+  function render() {
     resultLayer.clearLayers(); layers = [];
     if (maskOverlay) { maskOverlay.remove(); maskOverlay = null; $('maskBtn').classList.remove('on'); }
     $('resSec').hidden = false;
-    $('resTitle').textContent = results.length ? `${results.length} areas found` : 'No areas match these sizes';
+    $('resTitle').textContent = results.length ? `${results.length} areas found${busy ? ' so far' : ''}` : busy ? 'Searching…' : 'No areas match these sizes';
+    if (results.length > MAX_LIST) $('resTitle').textContent += `, best ${MAX_LIST} listed`;
     const ul = $('results'); ul.innerHTML = '';
     results.forEach((r, i) => {
+      if (i >= MAX_LIST) return;
       const c = COLORS[r.source];
       const poly = L.polygon(r.outline, { color: c, weight: 2, fillOpacity: 0.18 });
       const circ = L.circle(r.center, { radius: r.clearWidth / 2, color: '#fff', weight: 1.5, dashArray: '5 5', fill: false, interactive: false });
@@ -335,20 +392,26 @@
   }
 
   $('maskBtn').onclick = () => {
-    if (!lastRun || !lastRun.out) return;
+    if (!lastRun || !lastRun.parts.length) return;
     if (maskOverlay) { maskOverlay.remove(); maskOverlay = null; $('maskBtn').classList.remove('on'); return; }
-    const { g } = lastRun, m = lastRun.out.masks;
-    const cv = document.createElement('canvas'); cv.width = g.gw; cv.height = g.gh;
-    const ctx = cv.getContext('2d'), img = ctx.createImageData(g.gw, g.gh);
-    for (let q = 0; q < g.gw * g.gh; q++) {
-      const k = q * 4;
-      if (m.final[q]) { img.data[k] = 255; img.data[k + 1] = 210; img.data[k + 2] = 31; img.data[k + 3] = 150; }
-      else if (m.paved[q]) { img.data[k] = 76; img.data[k + 1] = 201; img.data[k + 2] = 240; img.data[k + 3] = 90; }
-      else if (m.block[q]) { img.data[k] = 255; img.data[k + 1] = 80; img.data[k + 2] = 80; img.data[k + 3] = 60; }
+    maskOverlay = L.layerGroup().addTo(map);
+    for (const p of lastRun.parts) {
+      const g = p.g, fin = F.unpackBits(p.final), blk = F.unpackBits(p.block), pav = p.pre ? F.unpackBits(p.pre.paved) : null;
+      // draw only this part's core, so neighbouring parts do not overlap
+      const [i0, j0] = g.fromLatLng(p.core.n, p.core.w).map(v => Math.max(0, Math.floor(v)));
+      const [i1, j1] = g.fromLatLng(p.core.s, p.core.e).map((v, k) => Math.min(k ? g.gh : g.gw, Math.ceil(v)));
+      const cw = i1 - i0, ch = j1 - j0; if (cw <= 0 || ch <= 0) continue;
+      const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+      const ctx = cv.getContext('2d'), img = ctx.createImageData(cw, ch);
+      for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+        const q = (y + j0) * g.gw + x + i0, k = (y * cw + x) * 4;
+        if (fin[q]) { img.data[k] = 255; img.data[k + 1] = 210; img.data[k + 2] = 31; img.data[k + 3] = 150; }
+        else if (pav && pav[q]) { img.data[k] = 76; img.data[k + 1] = 201; img.data[k + 2] = 240; img.data[k + 3] = 90; }
+        else if (blk[q]) { img.data[k] = 255; img.data[k + 1] = 80; img.data[k + 2] = 80; img.data[k + 3] = 60; }
+      }
+      ctx.putImageData(img, 0, 0);
+      L.imageOverlay(cv.toDataURL(), [g.cornerToLatLng(i0, j0), g.cornerToLatLng(i1, j1)], { interactive: false }).addTo(maskOverlay);
     }
-    ctx.putImageData(img, 0, 0);
-    const nw = g.cornerToLatLng(0, 0), se = g.cornerToLatLng(g.gw, g.gh);
-    maskOverlay = L.imageOverlay(cv.toDataURL(), [nw, se], { opacity: 1, interactive: false }).addTo(map);
     $('maskBtn').classList.add('on');
     status('Blue = grey surface pixels, yellow = kept after size/width filter, red = roads/buildings/water from OSM.');
   };
@@ -361,5 +424,5 @@
   };
 
   // for automated tests
-  window.DriftBuddy = { setBbox, get results() { return results; }, get busy() { return busy; }, get lastRun() { return lastRun; }, map };
+  window.DriftBuddy = { setBbox, set chunkTiles(v) { CHUNK_TILES = v; updateAreaInfo(); }, get results() { return results; }, get busy() { return busy; }, get filtering() { return filtering; }, get lastRun() { return lastRun; }, map };
 }

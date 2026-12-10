@@ -33,6 +33,7 @@ button{font:600 15px Barlow,sans-serif;height:40px;padding:0 14px;border-radius:
 button:hover{border-color:var(--muted)}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--yellow);outline-offset:2px}
 button.primary{background:var(--yellow);color:var(--asphalt);border-color:var(--yellow);width:100%;height:46px;font-size:17px}
+button.primary.stop{background:var(--asphalt2);color:var(--ice);border-color:var(--bad)}
 button.on{background:var(--ice);color:var(--asphalt)}
 button:disabled{opacity:.5;cursor:default}
 .btns{display:flex;flex-wrap:wrap;gap:8px}
@@ -79,11 +80,12 @@ progress{width:100%;height:8px;accent-color:var(--yellow);margin-top:10px}
       <button id="locateBtn" title="Search around where you are now">Near me</button>
     </div>
     <p class="hint" id="area">No area selected yet. Search for a place, or zoom to a town and draw a rectangle.</p>
+    <p class="hint">Big areas are searched in parts, nearest the middle first; results appear as each part finishes and you can stop at any time.</p>
     <label for="detail">Image detail</label>
     <select id="detail">
-      <option value="16">Fast: 2.4 m pixels, areas up to ~40 km²</option>
-      <option value="17" selected>Normal: 1.2 m pixels, up to ~10 km²</option>
-      <option value="18">Fine: 0.6 m pixels, up to ~2.5 km²</option>
+      <option value="16">Fast: 2.4 m pixels, areas up to ~800 km²</option>
+      <option value="17" selected>Normal: 1.2 m pixels, up to ~200 km²</option>
+      <option value="18">Fine: 0.6 m pixels, up to ~50 km²</option>
     </select>
   </section>
 
@@ -140,7 +142,7 @@ progress{width:100%;height:8px;accent-color:var(--yellow);margin-top:10px}
 <div id="map"></div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
-<script src="finder.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="finder.js?v=6"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

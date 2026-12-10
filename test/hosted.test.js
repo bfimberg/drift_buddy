@@ -65,6 +65,30 @@ const S = require('./scene.js');
   await page.waitForFunction(() => !DriftBuddy.busy, null, { timeout: 90000 });
   check(osmHits === 2, 'second run reuses cached OpenStreetMap data');
 
+  // big-area mode: tiny parts force the scene across part edges; same 3 areas, each once
+  await page.evaluate(() => { DriftBuddy.chunkTiles = 3; });
+  const info = await page.textContent('#area');
+  check(/searched in 16 parts/.test(info), 'area info shows the parts: ' + info);
+  await page.click('#goBtn');
+  await page.waitForFunction(() => DriftBuddy.busy && /Stop/.test(document.getElementById('goBtn').textContent));
+  await page.waitForFunction(() => !DriftBuddy.busy, null, { timeout: 120000 });
+  const multi = await page.evaluate(() => DriftBuddy.results.map(r => r.source));
+  check(JSON.stringify(multi) === JSON.stringify(res), 'searched in 16 parts: same results ' + multi + ' / ' + await page.textContent('#status'));
+  await page.fill('#minWidth', '60'); await page.dispatchEvent('#minWidth', 'change');
+  await page.evaluate(() => DriftBuddy.filtering);
+  check(await page.evaluate(() => DriftBuddy.results.length) === 2, 'raising min width re-filters all parts without downloading');
+  await page.click('#maskBtn');
+  await page.screenshot({ path: path.join(__dirname, 'hosted-parts.png') });
+  await page.click('#maskBtn');
+  // stop part-way keeps what was found
+  await page.click('#goBtn');
+  await page.waitForFunction(() => /Part 3 of/.test(document.getElementById('status').textContent));
+  await page.click('#goBtn');
+  await page.waitForFunction(() => !DriftBuddy.busy, null, { timeout: 60000 });
+  check(/Stopped after \d+ of 16 parts/.test(await page.textContent('#status')), 'Stop: ' + await page.textContent('#status'));
+  await page.evaluate(() => { DriftBuddy.chunkTiles = 16; });
+  await page.fill('#minWidth', '25');
+
   // share link round trip
   await page.click('#shareBtn');
   const link = await page.evaluate(() => location.href);
