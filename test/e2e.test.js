@@ -44,6 +44,7 @@ const S = require('./scene.js');
 
   // change size -> rerun filter without refetch
   await page.fill('#minWidth', '60'); await page.dispatchEvent('#minWidth', 'change');
+  await page.evaluate(() => DriftBuddy.filtering);
   const res2 = await page.evaluate(() => DriftBuddy.results.length);
 
   // draw a rectangle with the mouse

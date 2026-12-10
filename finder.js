@@ -110,7 +110,7 @@
    *  green cast (Esri over Tallinn: asphalt reads R≈G>B), which otherwise makes asphalt look like grass.
    *  ref: Uint8Array on the analysis grid marking pixels that are very likely pavement (OSM roads and
    *  parking). With too few of those, falls back to the median of the scene's low-saturation pixels. */
-  function estimateWhiteBalance(rgba, W, H, scale, ref) {
+  function estimateWhiteBalance(rgba, W, H, scale, ref, fallback) {
     const gw = W / scale, gh = H / scale;
     const pick = useRef => {
       const rs = [], gs = [], bs = [];
@@ -122,16 +122,23 @@
         const r = rgba[k], g = rgba[k + 1], b = rgba[k + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
         if (mx < 40 || mx > 230) continue;
         if (!useRef && (mx - mn) / mx > 0.25) continue;
+        // known pavement can still be under trees (OSM parking in a wood): skip clearly green pixels,
+        // far greener than any colour cast, or they drag the balance towards making grass grey
+        if (useRef && (2 * g - r - b) / (r + g + b) > 0.15) continue;
         rs.push(r); gs.push(g); bs.push(b);
       }
       return [rs, gs, bs];
     };
     let ch = ref ? pick(true) : null;
-    if (!ch || ch[0].length < 500) ch = pick(false);
-    if (ch[0].length < 500) return [1, 1, 1];
+    const refs = ch ? ch[0].length : 0;
+    // too little known pavement here (fields, forest): a neighbouring part's balance is more reliable
+    // than the scene median, which in a green area turns grass grey
+    if (refs < 500 && fallback) return Object.assign(fallback.slice(), { refs: 0, borrowed: true });
+    if (refs < 500) ch = pick(false);
+    if (ch[0].length < 500) return Object.assign([1, 1, 1], { refs: 0 });
     const med = a => { a.sort((x, y) => x - y); return a[a.length >> 1] || 1; };
     const m = ch.map(med), avg = (m[0] + m[1] + m[2]) / 3;
-    return m.map(v => Math.min(1.33, Math.max(0.75, avg / v)));
+    return Object.assign(m.map(v => Math.min(1.33, Math.max(0.75, avg / v))), { refs: refs >= 500 ? refs : 0 });
   }
 
   function localStd(a, w, h, r) {
@@ -480,20 +487,28 @@
     let paved = new Uint8Array(n), finalMask = new Uint8Array(n), labels = new Int32Array(n), comps = [];
     let inside = new Float32Array(n);
     let wb = [1, 1, 1];
-    if (P.useImagery && input.rgba) {
-      if (!P.wb) {
-        // known pavement: centre lines of OSM roads (narrow, so verges stay out) and parking minus buildings
-        const ref = new Uint8Array(n);
-        for (const r of osm.roads) strokeLine(toPx([r.line])[0], 1.5 / res, w, h, ref, 1);
-        for (let q = 0; q < n; q++) if (park[q]) ref[q] = 1;
-        for (const b of osm.buildings) fillPolygon(toPx(b.rings), w, h, ref, 0);
-        for (const b of osm.water) fillPolygon(toPx(b.rings), w, h, ref, 0);
-        wb = estimateWhiteBalance(input.rgba, g.W, g.H, g.scale, ref);
-      } else wb = P.wb;
-      const lenient = new Uint8Array(n);
-      for (let q = 0; q < n; q++) lenient[q] = park[q] ? 1 : 0;
-      const cls = classifyPaved(input.rgba, g.W, g.H, g.scale, Object.assign({}, P, { wb, lenient }));
-      paved = cls.paved;
+    let nodata = new Uint8Array(n);
+    const haveImg = P.useImagery && (input.rgba || input.pre);
+    if (haveImg) {
+      let cls;
+      if (input.pre) {
+        // classification kept from an earlier run (it does not depend on the size filters)
+        cls = input.pre; wb = input.pre.wb || wb;
+      } else {
+        if (!P.wb) {
+          // known pavement: centre lines of OSM roads (narrow, so verges stay out) and parking minus buildings
+          const ref = new Uint8Array(n);
+          for (const r of osm.roads) strokeLine(toPx([r.line])[0], 1.5 / res, w, h, ref, 1);
+          for (let q = 0; q < n; q++) if (park[q]) ref[q] = 1;
+          for (const b of osm.buildings) fillPolygon(toPx(b.rings), w, h, ref, 0);
+          for (const b of osm.water) fillPolygon(toPx(b.rings), w, h, ref, 0);
+          wb = estimateWhiteBalance(input.rgba, g.W, g.H, g.scale, ref, P.wbFallback);
+        } else wb = P.wb;
+        const lenient = new Uint8Array(n);
+        for (let q = 0; q < n; q++) lenient[q] = park[q] ? 1 : 0;
+        cls = classifyPaved(input.rgba, g.W, g.H, g.scale, Object.assign({}, P, { wb, lenient }));
+      }
+      paved = cls.paved; nodata = cls.nodata;
       let m = majority3(paved, w, h);
       for (let q = 0; q < n; q++) if (blockD[q]) m[q] = 0; // so closing cannot bridge lots to roads/roofs
       m = closing(m, w, h, P.closeM / res);
@@ -549,14 +564,14 @@
         results.push(makeResult(g, {
           source: 'osm', area, clear, center: [s.bx, s.by], tags: pk.tags, osmFrac: 1,
           outlineLatLng: pk.rings[0],
-          imageryFrac: P.useImagery && input.rgba ? (parkHits.get(k) || 0) / s.n : null,
+          imageryFrac: haveImg ? (parkHits.get(k) || 0) / s.n : null,
         }));
       }
     }
 
     results.sort((a, b) => rank(b) - rank(a));
     results.forEach((r, i) => r.rank = i + 1);
-    return { results, masks: { paved, final: finalMask, block }, labels, grid: g, wb };
+    return { results, masks: { paved, final: finalMask, block, nodata }, labels, grid: g, wb };
   }
   const CONF = { 'imagery+osm': 3, imagery: 2, osm: 2 };
   function rank(r) { return CONF[r.source] * 1000 + Math.min(r.clearWidth, 200) * 3 + Math.sqrt(r.area); }
@@ -584,6 +599,70 @@
     };
   }
 
+  // ---------- Big areas: search in parts ----------
+  /** Split bbox into parts of at most `side` x `side` tiles at zoom z, each fetched with `margin`
+   *  extra tiles all round so lots that cross a part's edge are still measured. A result is kept only by the part whose core holds its
+   *  best spot. Parts are ordered from the middle of the area outwards. */
+  function planChunks(bbox, z, side, margin) {
+    side = side || 16; margin = margin == null ? 1 : margin;
+    const core = side - 2 * margin; // tiles per part that are not margin
+    const tx0 = Math.floor(lon2x(bbox.w, z) / TILE), tx1 = Math.floor(lon2x(bbox.e, z) / TILE);
+    const ty0 = Math.floor(lat2y(bbox.n, z) / TILE), ty1 = Math.floor(lat2y(bbox.s, z) / TILE);
+    const tLon = t => x2lon(t * TILE, z), tLat = t => y2lat(t * TILE, z);
+    // an area that fits in one part (margin included) is fetched as a single part, exactly as drawn
+    const fits = (tx1 - tx0 + 1) <= side && (ty1 - ty0 + 1) <= side;
+    const nx = fits ? 1 : Math.ceil((tx1 - tx0 + 1) / core), ny = fits ? 1 : Math.ceil((ty1 - ty0 + 1) / core);
+    const mid = [(bbox.s + bbox.n) / 2, (bbox.w + bbox.e) / 2], chunks = [];
+    for (let cy = 0; cy < ny; cy++) for (let cx = 0; cx < nx; cx++) {
+      let a0x, a1x, a0y, a1y, fx0, fx1, fy0, fy1; // tile ranges: core (a) and fetched (f), inclusive
+      if (fits) { a0x = tx0; a1x = tx1; a0y = ty0; a1y = ty1; fx0 = tx0; fx1 = tx1; fy0 = ty0; fy1 = ty1; }
+      else {
+        a0x = tx0 + cx * core; a1x = Math.min(tx1, a0x + core - 1); a0y = ty0 + cy * core; a1y = Math.min(ty1, a0y + core - 1);
+        fx0 = a0x - margin; fx1 = a1x + margin; fy0 = a0y - margin; fy1 = a1y + margin;
+      }
+      const c = { s: Math.max(bbox.s, tLat(a1y + 1)), n: Math.min(bbox.n, tLat(a0y)), w: Math.max(bbox.w, tLon(a0x)), e: Math.min(bbox.e, tLon(a1x + 1)) };
+      const fetch = fits ? Object.assign({}, bbox) : { s: tLat(fy1 + 1), n: tLat(fy0), w: tLon(fx0), e: tLon(fx1 + 1) };
+      const d = Math.hypot((c.s + c.n) / 2 - mid[0], ((c.w + c.e) / 2 - mid[1]) * Math.cos(mid[0] * Math.PI / 180));
+      chunks.push({ key: `${z}/${cx}/${cy}`, core: c, bbox: fetch, tiles: (fx1 - fx0 + 1) * (fy1 - fy0 + 1), d });
+    }
+    chunks.sort((p, q) => p.d - q.d);
+    return chunks;
+  }
+
+  /** 0/1 Uint8Array <-> bit-packed, to keep the analysis of many parts in memory. */
+  function packBits(m) {
+    const o = new Uint8Array((m.length + 7) >> 3);
+    for (let q = 0; q < m.length; q++) if (m[q]) o[q >> 3] |= 1 << (q & 7);
+    return { n: m.length, bits: o };
+  }
+  function unpackBits(p) {
+    const m = new Uint8Array(p.n);
+    for (let q = 0; q < p.n; q++) m[q] = (p.bits[q >> 3] >> (q & 7)) & 1;
+    return m;
+  }
+
+  function pointInRing(pt, ring) {
+    const [y, x] = pt; let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [yi, xi] = ring[i], [yj, xj] = ring[j];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+  const inBox = ([la, lo], b) => la >= b.s && la < b.n && lo >= b.w && lo < b.e;
+
+  /** Combine the results of several parts: keep those whose best spot is in the part's core,
+   *  drop any whose best spot falls inside a bigger result already kept, then rank them all. */
+  function mergeResults(parts) {
+    const all = [];
+    for (const p of parts) for (const r of p.results) if (inBox(r.center, p.core)) all.push(r);
+    all.sort((a, b) => b.area - a.area);
+    const kept = [];
+    for (const r of all) if (!kept.some(k => pointInRing(r.center, k.outline))) kept.push(r);
+    kept.sort((a, b) => rank(b) - rank(a));
+    return kept.map((r, i) => Object.assign({}, r, { rank: i + 1 }));
+  }
+
   function toGeoJSON(results) {
     return {
       type: 'FeatureCollection',
@@ -603,7 +682,7 @@
 
   const api = { TILE, DEFAULTS, lon2x, lat2y, x2lon, y2lat, metersPerPx, planGrid, classifyPaved, estimateWhiteBalance, distanceTo,
     insideDistance, dilate, erode, closing, opening, majority3, components, fillPolygon, strokeLine, seaMask,
-    buildOverpassQuery, parseOsm, traceOutline, simplify, analyze, toGeoJSON };
+    buildOverpassQuery, parseOsm, traceOutline, simplify, analyze, toGeoJSON, planChunks, packBits, unpackBits, pointInRing, mergeResults };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.DriftFinder = api;
 })(typeof self !== 'undefined' ? self : this);
