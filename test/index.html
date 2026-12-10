@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Drift Buddy tests</title>
+<style>body{font:14px/1.5 monospace;background:#16181d;color:#ddd;padding:20px}.fail{color:#ff7e7e}.ok{color:#8fe08f}</style></head>
+<body>
+<h3>Drift Buddy unit tests (in the browser, no Node.js needed)</h3>
+<pre id="out">running…</pre>
+<script>
+// Runs test/unit.test.js with a tiny stand-in for Node's require/assert. Open via `py serve.py` at /test/
+(async () => {
+  await new Promise((ok, err) => { const s = document.createElement('script'); s.src = '../finder.js?t=' + Date.now(); s.onload = ok; s.onerror = err; document.head.appendChild(s); });
+  const out = document.getElementById('out'), logs = [];
+  const assert = (c, m) => { if (!c) throw new Error(m || 'assert failed'); };
+  assert.equal = (a, b, m) => { if (a != b) throw new Error((m || '') + ` ${a} != ${b}`); };
+  assert.deepEqual = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(m || 'deepEqual'); };
+  const proc = { exitCode: 0 }, con = { log: (...a) => logs.push(a.join(' ')) }, Buffer = { alloc: n => new Uint8Array(n) };
+  const mods = {};
+  const load = async p => {
+    const code = await (await fetch(p, { cache: 'no-store' })).text(), module = { exports: {} };
+    const req = n => n === 'assert' ? assert : n === 'zlib' ? {} : n.endsWith('finder.js') ? DriftFinder : mods.scene;
+    new Function('module', 'exports', 'require', 'Buffer', 'process', 'console', code)(module, module.exports, req, Buffer, proc, con);
+    return module.exports;
+  };
+  mods.scene = await load('scene.js');
+  await load('unit.test.js');
+  out.innerHTML = logs.map(l => `<span class="${l.startsWith('FAIL') ? 'fail' : l.startsWith('ok') ? 'ok' : ''}">${l.replace(/</g, '&lt;')}</span>`).join('\n');
+})();
+</script>
+</body>
+</html>

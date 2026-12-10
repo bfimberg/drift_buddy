@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drift Buddy – paved area finder</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@700&display=swap">
+<style>
+/* VOICE: practical field tool, calm and direct
+   IDEA: a winter car-park at night: dark asphalt panel, white line markings, yellow paint for the important bits
+   PICTURE: the map itself, with outlines of every lot found and the clear practice circle inside it
+   COLOUR and TYPE: asphalt #1c2023, ice #eef3f6, marking yellow #ffd21f; Barlow / Barlow Condensed
+   LAYOUT: control panel left (stacks on top on phones), map fills the rest */
+:root{--asphalt:#1c2023;--asphalt2:#262b2f;--line:#3a4146;--ice:#eef3f6;--muted:#9aa6ae;--yellow:#ffd21f;--cyan:#4cc9f0;--pink:#ff7eb6;--bad:#ff6b5a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{display:grid;grid-template-columns:380px minmax(0,1fr);background:var(--asphalt);color:var(--ice);font:15px/1.45 Barlow,system-ui,sans-serif}
+#panel{overflow-y:auto;padding:18px 18px 40px;border-right:3px dashed var(--yellow)}
+#map{height:100%;min-height:300px;background:#111}
+h1{font:700 34px/1.05 "Barlow Condensed",Barlow,sans-serif;margin:0 0 4px;letter-spacing:.3px}
+h1 span{color:var(--yellow)}
+.sub{color:var(--muted);margin:0 0 16px}
+section{border-top:1px solid var(--line);padding:14px 0}
+h2{font:700 17px/1.2 Barlow,sans-serif;margin:0 0 10px;display:flex;gap:8px;align-items:center}
+h2 b{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--yellow);color:var(--asphalt);font-size:14px}
+label{display:block;color:var(--muted);font-size:13px;margin:8px 0 4px}
+input[type=number],select{width:100%;height:40px;font:16px Barlow,sans-serif;background:var(--asphalt2);color:var(--ice);border:1px solid var(--line);border-radius:6px;padding:0 10px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{font:600 15px Barlow,sans-serif;height:40px;padding:0 14px;border-radius:6px;border:1px solid var(--line);background:var(--asphalt2);color:var(--ice);cursor:pointer}
+button:hover{border-color:var(--muted)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--yellow);outline-offset:2px}
+button.primary{background:var(--yellow);color:var(--asphalt);border-color:var(--yellow);width:100%;height:46px;font-size:17px}
+button.on{background:var(--ice);color:var(--asphalt)}
+button:disabled{opacity:.5;cursor:default}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chips button{height:32px;font-size:13px;padding:0 10px}
+.check{display:flex;gap:8px;align-items:flex-start;color:var(--ice);font-size:14px;margin:6px 0}
+.check input{flex:none;margin-top:3px;width:16px;height:16px;accent-color:var(--yellow)}
+.hint{color:var(--muted);font-size:13px;margin:6px 0 0}
+.warn{color:var(--bad)}
+#area{font-variant-numeric:tabular-nums}
+progress{width:100%;height:8px;accent-color:var(--yellow);margin-top:10px}
+#status{min-height:20px;font-size:13px;color:var(--muted);margin-top:6px}
+#results{list-style:none;margin:0;padding:0}
+#results li{border:1px solid var(--line);border-left:5px solid var(--c);border-radius:6px;padding:10px 12px;margin:8px 0;cursor:pointer;background:var(--asphalt2)}
+#results li:hover,#results li.sel{border-color:var(--c)}
+.rt{display:flex;justify-content:space-between;gap:8px;font-weight:700}
+.rt span{white-space:nowrap}
+.rm{color:var(--muted);font-size:13px}
+.rm a{color:var(--cyan)}
+.legend{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;color:var(--muted);margin:6px 0}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-1px;margin-right:4px}
+.safety{font-size:12.5px;color:var(--muted);border-left:3px solid var(--yellow);padding-left:10px;margin-top:16px}
+.leaflet-container{font:13px Barlow,sans-serif}
+.drawing #map{cursor:crosshair}
+@media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:auto 60vh}#panel{border-right:0;border-bottom:3px dashed var(--yellow);max-height:none}}
+</style>
+</head>
+<body>
+<div id="panel">
+  <h1>Drift <span>Buddy</span></h1>
+  <p class="sub">Finds parking lots and big paved areas from satellite images and OpenStreetMap, for winter car-control practice.</p>
+
+  <section>
+    <h2><b>1</b>Search area</h2>
+    <div class="btns">
+      <button id="drawBtn" title="Drag a rectangle on the map">Draw rectangle</button>
+      <button id="viewBtn">Use visible map</button>
+    </div>
+    <p class="hint" id="area">No area selected yet. Zoom to a town, then draw a rectangle.</p>
+    <label for="detail">Image detail</label>
+    <select id="detail">
+      <option value="16">Fast: 2.4 m pixels, areas up to ~40 km²</option>
+      <option value="17" selected>Normal: 1.2 m pixels, up to ~10 km²</option>
+      <option value="18">Fine: 0.6 m pixels, up to ~2.5 km²</option>
+    </select>
+  </section>
+
+  <section>
+    <h2><b>2</b>How big a space</h2>
+    <div class="row">
+      <div><label for="minArea">Min area (m²)</label><input id="minArea" type="number" min="100" step="100" value="3000"></div>
+      <div><label for="minWidth">Min clear width (m)</label><input id="minWidth" type="number" min="5" step="5" value="40"></div>
+    </div>
+    <div class="chips" id="presets">
+      <button data-a="1500" data-w="30">Small 1500 m² / 30 m</button>
+      <button data-a="3000" data-w="40">Medium 3000 m² / 40 m</button>
+      <button data-a="8000" data-w="70">Large 8000 m² / 70 m</button>
+    </div>
+    <p class="hint">Clear width is the diameter of the biggest open circle that fits inside the area, so long narrow strips and roads are skipped.</p>
+  </section>
+
+  <section>
+    <h2><b>3</b>Sources</h2>
+    <label for="imgSrc">Satellite / aerial imagery</label>
+    <select id="imgSrc">
+      <option value="esri">Esri World Imagery (worldwide)</option>
+      <option value="maaamet">Maa-amet orthophoto (Estonia only)</option>
+    </select>
+    <label class="check"><input type="checkbox" id="useImg" checked> Analyse the image for grey paved surfaces</label>
+    <label class="check"><input type="checkbox" id="useOsm" checked> Use OpenStreetMap parking lots, and mask out roads, buildings and water</label>
+    <label class="check"><input type="checkbox" id="snow"> Count bright white surfaces too (snow-covered imagery)</label>
+  </section>
+
+  <section>
+    <button class="primary" id="goBtn" disabled>Find paved areas</button>
+    <progress id="prog" value="0" max="1" hidden></progress>
+    <div id="status"></div>
+  </section>
+
+  <section id="resSec" hidden>
+    <h2 id="resTitle">Results</h2>
+    <div class="legend">
+      <span><i style="background:var(--yellow)"></i>Image + OSM parking</span>
+      <span><i style="background:var(--cyan)"></i>Image only</span>
+      <span><i style="background:var(--pink)"></i>OSM only</span>
+    </div>
+    <div class="btns">
+      <button id="maskBtn">Show detected pixels</button>
+      <button id="exportBtn">Export GeoJSON</button>
+    </div>
+    <ul id="results"></ul>
+  </section>
+
+  <p class="safety">Always check the spot in person. Many lots are private or belong to shops: ask the owner, go when it is empty, and watch for kerbs, lamp posts and hidden obstacles under snow. The dashed circle shows the largest clear space found in the image, not a guarantee that it is clear today.</p>
+</div>
+<div id="map"></div>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="finder.js?v=4"></script>
+<script src="app.js?v=4"></script>
+</body>
+</html>
