@@ -26,7 +26,8 @@ section{border-top:1px solid var(--line);padding:14px 0}
 h2{font:700 17px/1.2 Barlow,sans-serif;margin:0 0 10px;display:flex;gap:8px;align-items:center}
 h2 b{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--yellow);color:var(--asphalt);font-size:14px}
 label{display:block;color:var(--muted);font-size:13px;margin:8px 0 4px}
-input[type=number],select{width:100%;height:40px;font:16px Barlow,sans-serif;background:var(--asphalt2);color:var(--ice);border:1px solid var(--line);border-radius:6px;padding:0 10px}
+input[type=number],input[type=search],select{width:100%;height:40px;font:16px Barlow,sans-serif;background:var(--asphalt2);color:var(--ice);border:1px solid var(--line);border-radius:6px;padding:0 10px}
+.search{display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:8px}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 button{font:600 15px Barlow,sans-serif;height:40px;padding:0 14px;border-radius:6px;border:1px solid var(--line);background:var(--asphalt2);color:var(--ice);cursor:pointer}
 button:hover{border-color:var(--muted)}
@@ -53,10 +54,12 @@ progress{width:100%;height:8px;accent-color:var(--yellow);margin-top:10px}
 .rm a{color:var(--cyan)}
 .legend{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;color:var(--muted);margin:6px 0}
 .legend i{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-1px;margin-right:4px}
+.foot{font-size:12px;color:var(--muted);margin-top:12px}
+.foot a{color:var(--cyan)}
 .safety{font-size:12.5px;color:var(--muted);border-left:3px solid var(--yellow);padding-left:10px;margin-top:16px}
 .leaflet-container{font:13px Barlow,sans-serif}
-.drawing #map{cursor:crosshair}
-@media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:auto 60vh}#panel{border-right:0;border-bottom:3px dashed var(--yellow);max-height:none}}
+.drawing #map{cursor:crosshair;touch-action:none}
+@media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:55vh minmax(0,1fr)}#map{order:-1;border-bottom:3px dashed var(--yellow)}#panel{border-right:0}}
 </style>
 </head>
 <body>
@@ -66,11 +69,16 @@ progress{width:100%;height:8px;accent-color:var(--yellow);margin-top:10px}
 
   <section>
     <h2><b>1</b>Search area</h2>
+    <form class="search" id="placeForm" role="search">
+      <input type="search" id="place" placeholder="Town, street or address" aria-label="Find a place" autocomplete="off">
+      <button id="placeBtn" type="submit">Go</button>
+    </form>
     <div class="btns">
       <button id="drawBtn" title="Drag a rectangle on the map">Draw rectangle</button>
       <button id="viewBtn">Use visible map</button>
+      <button id="locateBtn" title="Search around where you are now">Near me</button>
     </div>
-    <p class="hint" id="area">No area selected yet. Zoom to a town, then draw a rectangle.</p>
+    <p class="hint" id="area">No area selected yet. Search for a place, or zoom to a town and draw a rectangle.</p>
     <label for="detail">Image detail</label>
     <select id="detail">
       <option value="16">Fast: 2.4 m pixels, areas up to ~40 km²</option>
@@ -121,16 +129,18 @@ progress{width:100%;height:8px;accent-color:var(--yellow);margin-top:10px}
     <div class="btns">
       <button id="maskBtn">Show detected pixels</button>
       <button id="exportBtn">Export GeoJSON</button>
+      <button id="shareBtn" title="Copy a link that opens this search area and these sizes">Copy link</button>
     </div>
     <ul id="results"></ul>
   </section>
 
   <p class="safety">Always check the spot in person. Many lots are private or belong to shops: ask the owner, go when it is empty, and watch for kerbs, lamp posts and hidden obstacles under snow. The dashed circle shows the largest clear space found in the image, not a guarantee that it is clear today.</p>
+  <p class="foot">Runs entirely in your browser. Imagery © Esri / Maa- ja Ruumiamet, map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, place search by Nominatim.</p>
 </div>
 <div id="map"></div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
-<script src="finder.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="finder.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

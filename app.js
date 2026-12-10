@@ -68,24 +68,63 @@
     drawing = !drawing;
     $('drawBtn').classList.toggle('on', drawing);
     document.body.classList.toggle('drawing', drawing);
-    if (drawing) map.dragging.disable(); else map.dragging.enable();
+    if (drawing) { map.dragging.disable(); map.touchZoom.disable(); } else { map.dragging.enable(); map.touchZoom.enable(); }
     $('status').textContent = drawing ? 'Press and drag on the map to draw the search rectangle.' : '';
   };
+  // pointer events so drawing works with a finger on phones/tablets as well as with a mouse
   let tmpRect = null;
-  map.on('mousedown', e => { if (!drawing) return; start = e.latlng; });
-  map.on('mousemove', e => {
+  const mapEl = map.getContainer();
+  const ptLatLng = ev => map.mouseEventToLatLng(ev);
+  mapEl.addEventListener('pointerdown', ev => {
+    if (!drawing || ev.button > 0) return;
+    start = ptLatLng(ev); mapEl.setPointerCapture(ev.pointerId); ev.preventDefault();
+  });
+  mapEl.addEventListener('pointermove', ev => {
     if (!drawing || !start) return;
-    const b = L.latLngBounds(start, e.latlng);
+    const b = L.latLngBounds(start, ptLatLng(ev));
     if (tmpRect) tmpRect.setBounds(b); else tmpRect = L.rectangle(b, { color: '#ffd21f', weight: 2, fillOpacity: 0.08, interactive: false }).addTo(map);
   });
-  map.on('mouseup', e => {
+  const endDraw = ev => {
     if (!drawing || !start) return;
-    const b = L.latLngBounds(start, e.latlng); start = null;
+    const b = L.latLngBounds(start, ptLatLng(ev)); start = null;
     if (tmpRect) { tmpRect.remove(); tmpRect = null; }
     $('drawBtn').click();
     if (Math.abs(b.getNorth() - b.getSouth()) < 1e-5) return;
     setBbox({ s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() });
-  });
+  };
+  mapEl.addEventListener('pointerup', endDraw);
+  mapEl.addEventListener('pointercancel', () => { start = null; if (tmpRect) { tmpRect.remove(); tmpRect = null; } });
+  // a square search area around a point, sized to suit the chosen detail level
+  const SIDE_KM = { 16: 5, 17: 2.5, 18: 1.2 };
+  function areaAround(lat, lng) {
+    const half = SIDE_KM[$('detail').value] / 2, dLat = half / 111.32, dLng = half / (111.32 * Math.cos(lat * Math.PI / 180));
+    const b = { s: lat - dLat, w: lng - dLng, n: lat + dLat, e: lng + dLng };
+    map.fitBounds([[b.s, b.w], [b.n, b.e]], { padding: [20, 20] });
+    setBbox(b);
+  }
+  $('placeForm').onsubmit = async ev => {
+    ev.preventDefault();
+    const q = $('place').value.trim(); if (!q) return;
+    $('placeBtn').disabled = true; status('Looking up "' + q + '"…');
+    try {
+      // Nominatim (OSM geocoder): one request per search, as its usage policy asks
+      const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=' + encodeURIComponent(q), { headers: { 'Accept-Language': navigator.language || 'en' } });
+      const hits = r.ok ? await r.json() : [];
+      if (!hits.length) { status('No place found for "' + q + '". Try a town or street name.'); return; }
+      const h = hits[0];
+      areaAround(+h.lat, +h.lon);
+      status(`Search area set around ${h.display_name.split(',').slice(0, 3).join(',')}. Draw a rectangle to change it.`);
+    } catch (e) { status('Place search failed: ' + e.message); }
+    finally { $('placeBtn').disabled = false; }
+  };
+  $('locateBtn').onclick = () => {
+    if (!navigator.geolocation) { status('Your browser cannot share its location.'); return; }
+    status('Finding your location…');
+    navigator.geolocation.getCurrentPosition(
+      p => { areaAround(p.coords.latitude, p.coords.longitude); status('Search area set around your location.'); },
+      e => status('Could not get your location (' + e.message + ').'),
+      { enableHighAccuracy: false, timeout: 15000 });
+  };
   $('viewBtn').onclick = () => {
     const b = map.getBounds();
     setBbox({ s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() });
@@ -97,6 +136,28 @@
     $('minArea').value = b.dataset.a; $('minWidth').value = b.dataset.w; save();
     if (lastRun) rerunFilter();
   };
+  // a link like #b=s,w,n,e&a=3000&w=40&d=17&src=esri opens with that search ready
+  const hp = new URLSearchParams(location.hash.slice(1));
+  if (hp.get('a')) $('minArea').value = +hp.get('a');
+  if (hp.get('w')) $('minWidth').value = +hp.get('w');
+  if (['16', '17', '18'].includes(hp.get('d'))) $('detail').value = hp.get('d');
+  if (SRC_URL[hp.get('src')]) $('imgSrc').value = hp.get('src');
+  const hb = (hp.get('b') || '').split(',').map(Number);
+  if (hb.length === 4 && hb.every(isFinite)) {
+    saved.bbox = hb;
+    map.fitBounds([[hb[0], hb[1]], [hb[2], hb[3]]], { padding: [20, 20] });
+  }
+  function shareLink() {
+    const p = new URLSearchParams({ a: $('minArea').value, w: $('minWidth').value, d: $('detail').value, src: $('imgSrc').value });
+    if (bbox) p.set('b', [bbox.s, bbox.w, bbox.n, bbox.e].map(v => v.toFixed(5)).join(','));
+    return location.href.split('#')[0] + '#' + p.toString().replace(/%2C/g, ',');
+  }
+  $('shareBtn').onclick = async () => {
+    const url = shareLink();
+    history.replaceState(null, '', url);
+    try { await navigator.clipboard.writeText(url); status('Link copied: it opens this search area and these sizes.'); }
+    catch (e) { status('Link: ' + url); }
+  };
   if (saved.bbox) setBbox({ s: saved.bbox[0], w: saved.bbox[1], n: saved.bbox[2], e: saved.bbox[3] });
 
   // ---------- fetching ----------
@@ -104,8 +165,10 @@
     $('status').textContent = t;
     if (frac == null) $('prog').hidden = true; else { $('prog').hidden = false; $('prog').value = frac; }
   };
+  // serve.py (local) proxies + caches tiles and Overpass; the hosted site fetches them directly (all send CORS headers)
+  const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
   async function detectProxy() {
-    if (!location.protocol.startsWith('http')) return false;
+    if (!LOCAL) return false;
     try { const r = await fetch('proxy/ping', { cache: 'no-store' }); return r.ok; } catch (e) { return false; }
   }
 
@@ -141,7 +204,7 @@
       }
     };
     await Promise.all(Array.from({ length: 8 }, worker));
-    if (failed === g.tiles.length) throw new Error('Could not download any imagery tiles (blocked by the browser or offline). Start the page with "python serve.py".');
+    if (failed === g.tiles.length) throw new Error('Could not download any imagery tiles (blocked by the browser or offline). Check your internet connection or try the other imagery source.');
     return { rgba: ctx.getImageData(0, 0, g.W, g.H).data, failed, blank };
   }
   // Esri returns a flat grey "Map data not yet available" tile where it has no imagery.
@@ -152,15 +215,34 @@
     const m = s / 1024; return Math.sqrt(Math.max(0, s2 / 1024 - m * m)) < 2.5;
   }
 
+  const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+  const OSM_CACHE = 'driftbuddy-osm-v1';
   async function fetchOsm(b) {
     const q = F.buildOverpassQuery(b), body = 'data=' + encodeURIComponent(q);
-    const urls = useProxy ? ['proxy/overpass'] : ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
-    let err;
-    for (const u of urls) {
+    if (useProxy) {
+      const r = await fetch('proxy/overpass', { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+      if (!r.ok) throw new Error('Overpass HTTP ' + r.status);
+      return F.parseOsm(await r.json());
+    }
+    // hosted: keep answers for a day in the browser cache, so re-running the same area does not hit Overpass again
+    const key = 'https://driftbuddy.cache/osm?' + encodeURIComponent(q);
+    const store = window.caches ? await caches.open(OSM_CACHE).catch(() => null) : null;
+    if (store) {
+      const hit = await store.match(key).catch(() => null);
+      if (hit && Date.now() - +hit.headers.get('x-saved') < 864e5) return F.parseOsm(await hit.json());
+    }
+    let err = new Error('Overpass unreachable');
+    for (let attempt = 0; attempt < OVERPASS.length * 2; attempt++) {
+      if (attempt === OVERPASS.length) await new Promise(r => setTimeout(r, 4000)); // public servers are often briefly overloaded
       try {
-        const r = await fetch(u, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+        const r = await fetch(OVERPASS[attempt % OVERPASS.length], { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
         if (!r.ok) throw new Error('Overpass HTTP ' + r.status);
-        return F.parseOsm(await r.json());
+        const text = await r.text();
+        // Overpass reports overload/timeouts as an HTML page with status 200
+        if (text.trimStart()[0] !== '{') throw new Error('Overpass busy');
+        const json = JSON.parse(text);
+        if (store) store.put(key, new Response(text, { headers: { 'content-type': 'application/json', 'x-saved': String(Date.now()) } })).catch(() => {});
+        return F.parseOsm(json);
       } catch (e) { err = e; }
     }
     throw err;
@@ -192,6 +274,7 @@
       status('Analysing image…', 0.85); await tick();
       lastRun = { g, rgba, osm, warnings };
       rerunFilter();
+      $('resSec').scrollIntoView({ block: 'start', behavior: 'smooth' });
     } catch (e) {
       status('Error: ' + e.message); console.error(e);
     } finally {
